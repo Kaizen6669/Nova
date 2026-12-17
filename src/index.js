@@ -98,11 +98,92 @@ nodeManager.on("create", node => {
   console.log(`[NODE CREATED] ${node.id}`);
 });
 
-nodeManager.on("connect", node => {
-  console.log(`[NODE ONLINE] ${node.id}`);
-  node.updateSession(true, 360).then(() => saveNodeSession(node.id, node.sessionId)).catch(error => {
-    console.error(`[NODE RESUME ENABLE ERROR] ${node.id}`, error);
+const nodeResumeGenerations = new Map();
+
+function waitForCurrentReadyPacket(node, isCurrentConnection, timeoutMs = 15000) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      nodeManager.off("raw", onRaw);
+      nodeManager.off("disconnect", onDisconnect);
+    };
+
+    const finish = (error, sessionId) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error);
+      else resolve(sessionId);
+    };
+
+    const onRaw = (eventNode, payload) => {
+      if (eventNode !== node) return;
+      if (!isCurrentConnection()) {
+        finish(new Error("A newer connection superseded this session-resume attempt."));
+        return;
+      }
+      if (payload?.op !== "ready" || typeof payload.sessionId !== "string") return;
+      finish(null, payload.sessionId);
+    };
+
+    const onDisconnect = disconnectedNode => {
+      if (disconnectedNode === node) {
+        finish(new Error("Node disconnected before its ready packet arrived."));
+      }
+    };
+
+    const timer = setTimeout(() => {
+      finish(new Error(`Timed out waiting ${timeoutMs}ms for the current connection's ready packet.`));
+    }, timeoutMs);
+
+    nodeManager.on("raw", onRaw);
+    nodeManager.on("disconnect", onDisconnect);
+
+    if (!node.connected) {
+      finish(new Error("Node disconnected before ready-packet wait began."));
+    } else if (!isCurrentConnection()) {
+      finish(new Error("A newer connection superseded this session-resume attempt."));
+    }
   });
+}
+
+async function enableNodeSessionResume(node, generation) {
+  const isCurrentConnection = () => nodeResumeGenerations.get(node.id) === generation;
+
+  try {
+    // Each connect event gets its own generation. A reconnect supersedes the
+    // old waiter instead of being blocked by a task from the previous socket.
+    const readySessionId = await waitForCurrentReadyPacket(node, isCurrentConnection);
+
+    if (!isCurrentConnection() || !node.connected || node.sessionId !== readySessionId) {
+      throw new Error("Node connection changed while processing its ready packet.");
+    }
+
+    await node.updateSession(true, 360);
+
+    if (!isCurrentConnection() || !node.connected || node.sessionId !== readySessionId) {
+      throw new Error("Node connection changed while enabling session resumption.");
+    }
+
+    // Persist the exact session ID used for the PATCH request.
+    await saveNodeSession(node.id, readySessionId);
+    console.log(`[NODE RESUME ENABLED] ${node.id} | session=${readySessionId}`);
+  } catch (error) {
+    if (isCurrentConnection()) {
+      console.error(`[NODE RESUME ENABLE ERROR] ${node.id}: ${error.message}`);
+    } else {
+      console.log(`[NODE RESUME SUPERSEDED] ${node.id}: ${error.message}`);
+    }
+  }
+}
+
+nodeManager.on("connect", node => {
+  const generation = (nodeResumeGenerations.get(node.id) || 0) + 1;
+  nodeResumeGenerations.set(node.id, generation);
+  console.log(`[NODE ONLINE] ${node.id}`);
+  void enableNodeSessionResume(node, generation);
 });
 
 nodeManager.on("disconnect", (node, reason) => {
