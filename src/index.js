@@ -98,48 +98,41 @@ nodeManager.on("create", node => {
   console.log(`[NODE CREATED] ${node.id}`);
 });
 
-const nodeResumeGenerations = new Map();
+// Lavalink-client emits the raw "ready" packet before its "connect" event.
+// Listen globally so the ready packet cannot be missed while open() is still
+// fetching /v4/info. Defer one event-loop turn because the library assigns
+// node.sessionId immediately after emitting "raw".
+nodeManager.on("raw", (node, payload) => {
+  if (payload?.op !== "ready" || typeof payload.sessionId !== "string") return;
 
-function waitForCurrentReadyPacket(node, isCurrentConnection, timeoutMs = 15000) {
-  return new Promise((resolve, reject) => {
-    let settled = false;
+  setImmediate(async () => {
+    if (!node.connected || node.sessionId !== payload.sessionId) {
+      console.warn(`[NODE RESUME SKIPPED] ${node.id}: connection changed after ready packet.`);
+      return;
+    }
 
-    const cleanup = () => {
-      clearTimeout(timer);
-      nodeManager.off("raw", onRaw);
-      nodeManager.off("disconnect", onDisconnect);
-    };
+    const sessionIdToSave = payload.sessionId;
 
-    const finish = (error, sessionId) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      if (error) reject(error);
-      else resolve(sessionId);
-    };
+    try {
+      await node.updateSession(true, 360);
 
-    const onRaw = (eventNode, payload) => {
-      if (eventNode !== node) return;
-      if (!isCurrentConnection()) {
-        finish(new Error("A newer connection superseded this session-resume attempt."));
+      if (!node.connected || node.sessionId !== sessionIdToSave) {
+        console.warn(`[NODE RESUME NOT SAVED] ${node.id}: session changed during update.`);
         return;
       }
-      if (payload?.op !== "ready" || typeof payload.sessionId !== "string") return;
-      finish(null, payload.sessionId);
-    };
 
-    const onDisconnect = disconnectedNode => {
-      if (disconnectedNode === node) {
-        finish(new Error("Node disconnected before its ready packet arrived."));
-      }
-    };
+      await saveNodeSession(node.id, sessionIdToSave);
+      console.log(`[NODE RESUME ENABLED] ${node.id} | session=${sessionIdToSave}`);
+    } catch (error) {
+      console.error(`[NODE RESUME ENABLE ERROR] ${node.id}: ${error.message}`);
+    }
+  });
+});
 
-    const timer = setTimeout(() => {
-      finish(new Error(`Timed out waiting ${timeoutMs}ms for the current connection's ready packet.`));
-    }, timeoutMs);
-
-    nodeManager.on("raw", onRaw);
-    nodeManager.on("disconnect", onDisconnect);
+nodeManager.on("connect", node => {
+  console.log(`[NODE ONLINE] ${node.id}`);
+});
+nodeManager.on("disconnect", onDisconnect);
 
     if (!node.connected) {
       finish(new Error("Node disconnected before ready-packet wait began."));
