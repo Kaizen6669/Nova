@@ -39,6 +39,10 @@ client.lavalink = new LavalinkManager({
   autoSkipOnResolveError: true,
   catchLifeCycleRejections: true,
 
+  // Lavalink-client 2.11.2 validates the manager-level queueStore
+  // interface. Keep the same adapter in queueOptions for QueueSaver.
+  queueStore,
+
   queueOptions: {
     queueStore,
     maxPreviousTracks: 25
