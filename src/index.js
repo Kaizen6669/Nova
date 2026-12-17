@@ -98,9 +98,9 @@ nodeManager.on("create", node => {
   console.log(`[NODE CREATED] ${node.id}`);
 });
 
-const nodeResumeTasks = new Map();
+const nodeResumeGenerations = new Map();
 
-function waitForCurrentReadyPacket(node, timeoutMs = 15000) {
+function waitForCurrentReadyPacket(node, isCurrentConnection, timeoutMs = 15000) {
   return new Promise((resolve, reject) => {
     let settled = false;
 
@@ -119,7 +119,12 @@ function waitForCurrentReadyPacket(node, timeoutMs = 15000) {
     };
 
     const onRaw = (eventNode, payload) => {
-      if (eventNode !== node || payload?.op !== "ready" || typeof payload.sessionId !== "string") return;
+      if (eventNode !== node) return;
+      if (!isCurrentConnection()) {
+        finish(new Error("A newer connection superseded this session-resume attempt."));
+        return;
+      }
+      if (payload?.op !== "ready" || typeof payload.sessionId !== "string") return;
       finish(null, payload.sessionId);
     };
 
@@ -138,47 +143,47 @@ function waitForCurrentReadyPacket(node, timeoutMs = 15000) {
 
     if (!node.connected) {
       finish(new Error("Node disconnected before ready-packet wait began."));
+    } else if (!isCurrentConnection()) {
+      finish(new Error("A newer connection superseded this session-resume attempt."));
     }
   });
 }
 
-async function enableNodeSessionResume(node) {
-  if (nodeResumeTasks.has(node.id)) {
-    console.log(`[NODE RESUME WAIT] ${node.id}: an enable task is already running.`);
-    return nodeResumeTasks.get(node.id);
-  }
+async function enableNodeSessionResume(node, generation) {
+  const isCurrentConnection = () => nodeResumeGenerations.get(node.id) === generation;
 
-  const task = (async () => {
-    try {
-      // A persisted node.sessionId may be stale. Only the ready packet from
-      // this WebSocket connection proves which session ID is currently valid.
-      const readySessionId = await waitForCurrentReadyPacket(node);
+  try {
+    // Each connect event gets its own generation. A reconnect supersedes the
+    // old waiter instead of being blocked by a task from the previous socket.
+    const readySessionId = await waitForCurrentReadyPacket(node, isCurrentConnection);
 
-      if (!node.connected || node.sessionId !== readySessionId) {
-        throw new Error("Node connection changed while processing its ready packet.");
-      }
-
-      await node.updateSession(true, 360);
-
-      // Capture the exact ID used for the PATCH before persisting it.
-      const sessionIdToSave = readySessionId;
-      await saveNodeSession(node.id, sessionIdToSave);
-
-      console.log(`[NODE RESUME ENABLED] ${node.id} | session=${sessionIdToSave}`);
-    } catch (error) {
-      console.error(`[NODE RESUME ENABLE ERROR] ${node.id}: ${error.message}`);
-    } finally {
-      nodeResumeTasks.delete(node.id);
+    if (!isCurrentConnection() || !node.connected || node.sessionId !== readySessionId) {
+      throw new Error("Node connection changed while processing its ready packet.");
     }
-  })();
 
-  nodeResumeTasks.set(node.id, task);
-  return task;
+    await node.updateSession(true, 360);
+
+    if (!isCurrentConnection() || !node.connected || node.sessionId !== readySessionId) {
+      throw new Error("Node connection changed while enabling session resumption.");
+    }
+
+    // Persist the exact session ID used for the PATCH request.
+    await saveNodeSession(node.id, readySessionId);
+    console.log(`[NODE RESUME ENABLED] ${node.id} | session=${readySessionId}`);
+  } catch (error) {
+    if (isCurrentConnection()) {
+      console.error(`[NODE RESUME ENABLE ERROR] ${node.id}: ${error.message}`);
+    } else {
+      console.log(`[NODE RESUME SUPERSEDED] ${node.id}: ${error.message}`);
+    }
+  }
 }
 
 nodeManager.on("connect", node => {
+  const generation = (nodeResumeGenerations.get(node.id) || 0) + 1;
+  nodeResumeGenerations.set(node.id, generation);
   console.log(`[NODE ONLINE] ${node.id}`);
-  void enableNodeSessionResume(node);
+  void enableNodeSessionResume(node, generation);
 });
 
 nodeManager.on("disconnect", (node, reason) => {
