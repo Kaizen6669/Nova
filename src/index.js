@@ -10,6 +10,7 @@ import {
 import { LavalinkManager } from "lavalink-client";
 import { config } from "./config.js";
 import { handleCommand } from "./commands.js";
+import { queueStore, savePlayerMeta, getPlayerMeta, deleteGuildState, deletePlayerMeta, saveNodeSession } from "./core/persistence.js";
 
 const client = new Client({
   intents: [
@@ -31,9 +32,17 @@ client.lavalink = new LavalinkManager({
     username: "NOVA"
   },
 
+  // Keep the library's built-in migration. Do not add a competing
+  // manual migration loop; autoMove handles node-loss migration.
   autoSkip: true,
   autoMove: true,
   autoSkipOnResolveError: true,
+  catchLifeCycleRejections: true,
+
+  queueOptions: {
+    queueStore,
+    maxPreviousTracks: 25
+  },
 
   playerOptions: {
     defaultSearchPlatform: "ytmsearch",
@@ -51,6 +60,13 @@ client.lavalink = new LavalinkManager({
 
   advancedOptions: {
     enableDebugEvents: true,
+    // Bound concurrent migrations so a node outage does not flood
+    // the surviving Lavalink node with player restore requests.
+    playerMigration: {
+      concurrency: 3,
+      perTargetConcurrency: 2,
+      backpressureDelayMs: 100
+    },
     debugOptions: {
       noAudio: false,
       logCustomSearches: false
@@ -60,43 +76,167 @@ client.lavalink = new LavalinkManager({
 
 // NODE MANAGER EVENTS
 const nodeManager = client.lavalink.nodeManager;
+const playerSaveTimers = new Map();
+
+function schedulePlayerSave(player) {
+  if (!player?.guildId) return;
+  const existing = playerSaveTimers.get(player.guildId);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    playerSaveTimers.delete(player.guildId);
+    savePlayerMeta(player).catch(error => console.error('[PLAYER SAVE ERROR]', error));
+  }, 1200);
+  timer.unref?.();
+  playerSaveTimers.set(player.guildId, timer);
+}
 
 nodeManager.on("create", node => {
-  console.log(`[NODE] ${node.id} created`);
+  console.log(`[NODE CREATED] ${node.id}`);
 });
 
 nodeManager.on("connect", node => {
   console.log(`[NODE ONLINE] ${node.id}`);
+  node.updateSession(true, 360).then(() => saveNodeSession(node.id, node.sessionId)).catch(error => {
+    console.error(`[NODE RESUME ENABLE ERROR] ${node.id}`, error);
+  });
 });
 
 nodeManager.on("disconnect", (node, reason) => {
   console.error(`[NODE OFFLINE] ${node.id}`, reason);
+  const affectedPlayers = [...client.lavalink.players.values()]
+    .filter(player => player.node?.id === node.id);
+
+  console.warn(
+    `[NODE IMPACT] ${node.id}: ${affectedPlayers.length} player(s) were assigned to this node at disconnect.`
+  );
 });
 
 nodeManager.on("reconnecting", node => {
   console.warn(`[NODE RECONNECTING] ${node.id}`);
 });
 
-nodeManager.on("error", (node, error, payload) => {
-  console.error(`[NODE ERROR] ${node.id}`, error);
-  if (payload) console.error(payload);
+nodeManager.on("reconnectinprogress", node => {
+  console.warn(`[NODE RECONNECT STARTED] ${node.id}`);
 });
 
-nodeManager.on("resumed", (node, payload) => {
-  console.log(`[NODE RESUMED] ${node.id}`, payload);
+nodeManager.on("error", (node, error, payload) => {
+  console.error(`[NODE ERROR] ${node.id}`, error);
+  if (payload) console.error("[NODE ERROR PAYLOAD]", payload);
+});
+
+nodeManager.on("resumed", async (node, payload, fetchedPlayers) => {
+  if (!Array.isArray(fetchedPlayers)) {
+    console.error(`[NODE RESUME] ${node.id} returned an invalid player list.`);
+    return;
+  }
+
+  console.log(`[NODE SESSION RESUMED] ${node.id} | restoring ${fetchedPlayers.length} player(s)`);
+
+  for (const data of fetchedPlayers) {
+    try {
+      const saved = await getPlayerMeta(data.guildId);
+      if (!saved || !data.state?.connected) {
+        await deletePlayerMeta(data.guildId);
+        console.warn(`[NODE RESUME] Skipped disconnected or unsaved player: ${data.guildId}`);
+        continue;
+      }
+
+      const player = client.lavalink.createPlayer({
+        guildId: data.guildId,
+        voiceChannelId: saved.voiceChannelId,
+        textChannelId: saved.textChannelId,
+        selfDeaf: saved.selfDeaf ?? true,
+        selfMute: saved.selfMute ?? false,
+        volume: client.lavalink.options.playerOptions?.volumeDecrementer
+          ? Math.round(data.volume / client.lavalink.options.playerOptions.volumeDecrementer)
+          : data.volume,
+        node: node.id,
+        applyVolumeAsFilter: saved.applyVolumeAsFilter,
+        instaUpdateFiltersFix: saved.instaUpdateFiltersFix,
+        vcRegion: saved.vcRegion
+      });
+
+      await player.connect();
+      await player.queue.utils.sync(true, false).catch(error => {
+        console.error(`[QUEUE RESTORE ERROR] guild=${data.guildId}`, error);
+      });
+
+      if (data.track) {
+        player.queue.current = client.lavalink.utils.buildTrack(
+          data.track,
+          player.queue.current?.requester || client.user
+        );
+      }
+
+      if (data.filters) player.filterManager.data = data.filters;
+      player.lastPosition = data.state.position || 0;
+      player.lastPositionChange = Date.now();
+      player.ping.lavalink = data.state.ping || 0;
+      player.paused = Boolean(data.paused);
+      player.repeatMode = saved.repeatMode || 'off';
+      player.playing = !player.paused && Boolean(data.track);
+
+      await savePlayerMeta(player);
+      console.log(`[NODE RESUME SUCCESS] guild=${data.guildId} node=${node.id}`);
+    } catch (error) {
+      console.error(`[NODE RESUME FAILED] guild=${data.guildId} node=${node.id}`, error);
+    }
+  }
+});
+
+// PLAYER / MIGRATION EVENTS
+client.lavalink.on("playerCreate", player => {
+  schedulePlayerSave(player);
+  console.log(
+    `[PLAYER CREATED] guild=${player.guildId} node=${player.node?.id ?? "unassigned"}`
+  );
+});
+
+client.lavalink.on("playerMove", (player, oldChannelId, newChannelId) => {
+  schedulePlayerSave(player);
+  console.log(
+    `[PLAYER VOICE MOVE] guild=${player.guildId} ${oldChannelId} -> ${newChannelId}`
+  );
+});
+
+client.lavalink.on("playerSocketClosed", (player, payload) => {
+  console.warn(
+    `[PLAYER SOCKET CLOSED] guild=${player.guildId} node=${player.node?.id ?? "unknown"}`,
+    payload
+  );
+});
+
+client.lavalink.on("playerDestroy", (player, reason) => {
+  deleteGuildState(player.guildId).catch(error => console.error("[PLAYER STATE DELETE ERROR]", error));
+  console.log(
+    `[PLAYER DESTROYED] guild=${player.guildId} node=${player.node?.id ?? "unknown"} reason=${reason ?? "not provided"}`
+  );
 });
 
 // MUSIC EVENTS
+client.lavalink.on("playerUpdate", (_oldPlayer, player) => {
+  savePlayerMeta(player).catch(error => console.error("[PLAYER SAVE ERROR]", error));
+});
+
 client.lavalink.on("trackStart", (player, track) => {
-  console.log(`[MUSIC] Playing: ${track.info.title}`);
+  savePlayerMeta(player).catch(error => console.error("[PLAYER SAVE ERROR]", error));
+  console.log(
+    `[MUSIC] Playing: ${track.info.title} | guild=${player.guildId} | node=${player.node?.id ?? "unknown"}`
+  );
 });
 
 client.lavalink.on("trackError", (player, track, payload) => {
-  console.error(`[MUSIC ERROR] ${track?.info?.title}`, payload);
+  console.error(
+    `[MUSIC ERROR] guild=${player.guildId} node=${player.node?.id ?? "unknown"} track=${track?.info?.title ?? "unknown"}`,
+    payload
+  );
 });
 
 client.lavalink.on("trackStuck", (player, track, payload) => {
-  console.error(`[MUSIC STUCK] ${track?.info?.title}`, payload);
+  console.error(
+    `[MUSIC STUCK] guild=${player.guildId} node=${player.node?.id ?? "unknown"} track=${track?.info?.title ?? "unknown"}`,
+    payload
+  );
 });
 
 client.lavalink.on("queueEnd", player => {

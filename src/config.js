@@ -1,3 +1,5 @@
+import { getSavedNodeSessionSync } from "./core/persistence.js";
+
 import "dotenv/config";
 
 const required = [
@@ -28,6 +30,7 @@ export const config = {
     nodes: [
       {
         id: "NOVA-PRIMARY",
+        sessionId: getSavedNodeSessionSync("NOVA-PRIMARY"),
         host: process.env.LAVALINK_PRIMARY_HOST,
         port: Number(process.env.LAVALINK_PRIMARY_PORT || 2333),
         authorization: process.env.LAVALINK_PRIMARY_PASSWORD,
@@ -37,6 +40,7 @@ export const config = {
       },
       {
         id: "NOVA-SECONDARY",
+        sessionId: getSavedNodeSessionSync("NOVA-SECONDARY"),
         host: process.env.LAVALINK_SECONDARY_HOST,
         port: Number(process.env.LAVALINK_SECONDARY_PORT || 2333),
         authorization: process.env.LAVALINK_SECONDARY_PASSWORD,
