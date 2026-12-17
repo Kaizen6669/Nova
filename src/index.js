@@ -98,27 +98,82 @@ nodeManager.on("create", node => {
   console.log(`[NODE CREATED] ${node.id}`);
 });
 
+const nodeResumeTasks = new Map();
+
+function waitForCurrentReadyPacket(node, timeoutMs = 15000) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      nodeManager.off("raw", onRaw);
+      nodeManager.off("disconnect", onDisconnect);
+    };
+
+    const finish = (error, sessionId) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error);
+      else resolve(sessionId);
+    };
+
+    const onRaw = (eventNode, payload) => {
+      if (eventNode !== node || payload?.op !== "ready" || typeof payload.sessionId !== "string") return;
+      finish(null, payload.sessionId);
+    };
+
+    const onDisconnect = disconnectedNode => {
+      if (disconnectedNode === node) {
+        finish(new Error("Node disconnected before its ready packet arrived."));
+      }
+    };
+
+    const timer = setTimeout(() => {
+      finish(new Error(`Timed out waiting ${timeoutMs}ms for the current connection's ready packet.`));
+    }, timeoutMs);
+
+    nodeManager.on("raw", onRaw);
+    nodeManager.on("disconnect", onDisconnect);
+
+    if (!node.connected) {
+      finish(new Error("Node disconnected before ready-packet wait began."));
+    }
+  });
+}
+
 async function enableNodeSessionResume(node) {
-  // The library emits "connect" after the WebSocket opens but before the
-  // Lavalink "ready" packet supplies a fresh sessionId. Wait for that packet.
-  const deadline = Date.now() + 15000;
-
-  while (!node.sessionId && node.connected && Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 100));
+  if (nodeResumeTasks.has(node.id)) {
+    console.log(`[NODE RESUME WAIT] ${node.id}: an enable task is already running.`);
+    return nodeResumeTasks.get(node.id);
   }
 
-  if (!node.connected || !node.sessionId) {
-    console.warn(`[NODE RESUME SKIPPED] ${node.id}: no ready session ID received.`);
-    return;
-  }
+  const task = (async () => {
+    try {
+      // A persisted node.sessionId may be stale. Only the ready packet from
+      // this WebSocket connection proves which session ID is currently valid.
+      const readySessionId = await waitForCurrentReadyPacket(node);
 
-  try {
-    await node.updateSession(true, 360);
-    await saveNodeSession(node.id, node.sessionId);
-    console.log(`[NODE RESUME ENABLED] ${node.id} | session=${node.sessionId}`);
-  } catch (error) {
-    console.error(`[NODE RESUME ENABLE ERROR] ${node.id}`, error);
-  }
+      if (!node.connected || node.sessionId !== readySessionId) {
+        throw new Error("Node connection changed while processing its ready packet.");
+      }
+
+      await node.updateSession(true, 360);
+
+      // Capture the exact ID used for the PATCH before persisting it.
+      const sessionIdToSave = readySessionId;
+      await saveNodeSession(node.id, sessionIdToSave);
+
+      console.log(`[NODE RESUME ENABLED] ${node.id} | session=${sessionIdToSave}`);
+    } catch (error) {
+      console.error(`[NODE RESUME ENABLE ERROR] ${node.id}: ${error.message}`);
+    } finally {
+      nodeResumeTasks.delete(node.id);
+    }
+  })();
+
+  nodeResumeTasks.set(node.id, task);
+  return task;
 }
 
 nodeManager.on("connect", node => {
