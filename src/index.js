@@ -76,6 +76,19 @@ client.lavalink = new LavalinkManager({
 
 // NODE MANAGER EVENTS
 const nodeManager = client.lavalink.nodeManager;
+const playerSaveTimers = new Map();
+
+function schedulePlayerSave(player) {
+  if (!player?.guildId) return;
+  const existing = playerSaveTimers.get(player.guildId);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    playerSaveTimers.delete(player.guildId);
+    savePlayerMeta(player).catch(error => console.error('[PLAYER SAVE ERROR]', error));
+  }, 1200);
+  timer.unref?.();
+  playerSaveTimers.set(player.guildId, timer);
+}
 
 nodeManager.on("create", node => {
   console.log(`[NODE CREATED] ${node.id}`);
@@ -160,6 +173,7 @@ nodeManager.on("resumed", async (node, payload, fetchedPlayers) => {
       player.lastPositionChange = Date.now();
       player.ping.lavalink = data.state.ping || 0;
       player.paused = Boolean(data.paused);
+      player.repeatMode = saved.repeatMode || 'off';
       player.playing = !player.paused && Boolean(data.track);
 
       await savePlayerMeta(player);
@@ -172,7 +186,7 @@ nodeManager.on("resumed", async (node, payload, fetchedPlayers) => {
 
 // PLAYER / MIGRATION EVENTS
 client.lavalink.on("playerCreate", player => {
-  savePlayerMeta(player).catch(error => console.error("[PLAYER SAVE ERROR]", error));
+  schedulePlayerSave(player);
   console.log(
     `[PLAYER CREATED] guild=${player.guildId} node=${player.node?.id ?? "unassigned"}`
   );
