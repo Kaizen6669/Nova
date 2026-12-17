@@ -2,6 +2,7 @@ import {
   SlashCommandBuilder,
   EmbedBuilder
 } from "discord.js";
+import { buildPlayerMessage } from "./music/playerUI.js";
 
 export const commands = [
   new SlashCommandBuilder()
@@ -53,6 +54,38 @@ export const commands = [
     .setDescription("Stop playback and leave voice"),
 
   new SlashCommandBuilder()
+    .setName("shuffle")
+    .setDescription("Shuffle the upcoming tracks"),
+
+  new SlashCommandBuilder()
+    .setName("clear")
+    .setDescription("Clear all upcoming tracks"),
+
+  new SlashCommandBuilder()
+    .setName("remove")
+    .setDescription("Remove a track from the queue")
+    .addIntegerOption(option =>
+      option.setName("position")
+        .setDescription("Position in the upcoming queue (starts at 1)")
+        .setMinValue(1)
+        .setRequired(true)
+    ),
+
+  new SlashCommandBuilder()
+    .setName("loop")
+    .setDescription("Set the repeat mode")
+    .addStringOption(option =>
+      option.setName("mode")
+        .setDescription("Repeat mode")
+        .addChoices(
+          { name: "Off", value: "off" },
+          { name: "Track", value: "track" },
+          { name: "Queue", value: "queue" }
+        )
+        .setRequired(true)
+    ),
+
+  new SlashCommandBuilder()
     .setName("queue")
     .setDescription("Show the music queue"),
 
@@ -61,8 +94,45 @@ export const commands = [
     .setDescription("Show the currently playing song")
 ];
 
+
 export async function handleCommand(interaction, client) {
+  if (interaction.isButton()) {
+    const [namespace, action, guildId] = interaction.customId.split(":");
+    if (namespace !== "nova" || guildId !== interaction.guildId) return;
+    const player = client.lavalink.getPlayer(guildId);
+    if (!player) return interaction.reply({ content: "This player session has ended.", ephemeral: true });
+    const voice = interaction.member?.voice?.channel;
+    if (!voice || voice.id !== player.voiceChannelId) {
+      return interaction.reply({ content: "Join my voice channel to use these controls.", ephemeral: true });
+    }
+    try {
+      if (action === "toggle") {
+        if (player.paused) await player.resume();
+        else await player.pause();
+      } else if (action === "skip") {
+        if (!player.queue.tracks.length) return interaction.reply({ content: "There are no upcoming tracks to skip to.", ephemeral: true });
+        await player.skip();
+      } else if (action === "shuffle") {
+        if (player.queue.tracks.length < 2) return interaction.reply({ content: "Add at least two upcoming tracks to shuffle.", ephemeral: true });
+        await player.queue.shuffle();
+      } else if (action === "repeat") {
+        const next = player.repeatMode === "off" ? "queue" : player.repeatMode === "queue" ? "track" : "off";
+        await player.setRepeatMode(next);
+      } else if (action === "stop") {
+        await player.destroy();
+        return interaction.update({ content: "Playback stopped. NOVA left the voice channel.", embeds: [], components: [] });
+      } else {
+        return interaction.reply({ content: "Unknown player control.", ephemeral: true });
+      }
+      return interaction.update(buildPlayerMessage(player));
+    } catch (error) {
+      console.error("[PLAYER CONTROL]", error);
+      return interaction.reply({ content: "That control could not be completed.", ephemeral: true });
+    }
+  }
+
   if (!interaction.isChatInputCommand()) return;
+
 
   const name = interaction.commandName;
 
@@ -239,7 +309,7 @@ export async function handleCommand(interaction, client) {
         )
         .setFooter({ text: "NOVA Music" });
 
-      return interaction.editReply({ embeds: [embed] });
+      return interaction.editReply(buildPlayerMessage(player));
 
     } catch (error) {
       console.error("[PLAY]", error);
@@ -307,6 +377,33 @@ export async function handleCommand(interaction, client) {
     return interaction.reply("Playback stopped. Left the voice channel.");
   }
 
+
+  if (name === "shuffle") {
+    if (player.queue.tracks.length < 2) return interaction.reply({ content: "Add at least two upcoming tracks first.", ephemeral: true });
+    await player.queue.shuffle();
+    return interaction.reply("Upcoming tracks shuffled.");
+  }
+
+  if (name === "clear") {
+    const count = player.queue.tracks.length;
+    if (!count) return interaction.reply({ content: "The upcoming queue is already empty.", ephemeral: true });
+    await player.queue.splice(0, count);
+    return interaction.reply("Cleared " + count + " upcoming track(s). Current playback is unchanged.");
+  }
+
+  if (name === "remove") {
+    const position = interaction.options.getInteger("position", true) - 1;
+    const removed = await player.queue.remove(position);
+    if (!removed?.removed?.length) return interaction.reply({ content: "No track exists at that queue position.", ephemeral: true });
+    return interaction.reply("Removed **" + removed.removed[0].info.title + "** from the queue.");
+  }
+
+  if (name === "loop") {
+    const mode = interaction.options.getString("mode", true);
+    await player.setRepeatMode(mode);
+    return interaction.reply("Repeat mode set to **" + mode + "**.");
+  }
+
   if (name === "nowplaying") {
     const track = player.queue.current;
 
@@ -326,7 +423,7 @@ export async function handleCommand(interaction, client) {
         inline: true
       });
 
-    return interaction.reply({ embeds: [embed] });
+    return interaction.reply(buildPlayerMessage(player));
   }
 
   if (name === "queue") {
