@@ -98,11 +98,32 @@ nodeManager.on("create", node => {
   console.log(`[NODE CREATED] ${node.id}`);
 });
 
+async function enableNodeSessionResume(node) {
+  // The library emits "connect" after the WebSocket opens but before the
+  // Lavalink "ready" packet supplies a fresh sessionId. Wait for that packet.
+  const deadline = Date.now() + 15000;
+
+  while (!node.sessionId && node.connected && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+
+  if (!node.connected || !node.sessionId) {
+    console.warn(`[NODE RESUME SKIPPED] ${node.id}: no ready session ID received.`);
+    return;
+  }
+
+  try {
+    await node.updateSession(true, 360);
+    await saveNodeSession(node.id, node.sessionId);
+    console.log(`[NODE RESUME ENABLED] ${node.id} | session=${node.sessionId}`);
+  } catch (error) {
+    console.error(`[NODE RESUME ENABLE ERROR] ${node.id}`, error);
+  }
+}
+
 nodeManager.on("connect", node => {
   console.log(`[NODE ONLINE] ${node.id}`);
-  node.updateSession(true, 360).then(() => saveNodeSession(node.id, node.sessionId)).catch(error => {
-    console.error(`[NODE RESUME ENABLE ERROR] ${node.id}`, error);
-  });
+  void enableNodeSessionResume(node);
 });
 
 nodeManager.on("disconnect", (node, reason) => {
