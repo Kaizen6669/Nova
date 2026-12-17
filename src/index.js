@@ -98,40 +98,74 @@ nodeManager.on("create", node => {
   console.log(`[NODE CREATED] ${node.id}`);
 });
 
-// Lavalink-client emits the raw "ready" packet before its "connect" event.
-// Listen globally so the ready packet cannot be missed while open() is still
-// fetching /v4/info. Defer one event-loop turn because the library assigns
-// node.sessionId immediately after emitting "raw".
+// Lavalink-client emits "ready" before "connect". Capture the session ID
+// from the raw packet, then enable resumption from "connect", when the node
+// has completed its REST info request and is ready for updateSession().
+const pendingNodeSessions = new Map();
+const nodeResumeTasks = new Map();
+const nodeResumeGenerations = new Map();
+
 nodeManager.on("raw", (node, payload) => {
   if (payload?.op !== "ready" || typeof payload.sessionId !== "string") return;
 
-  setImmediate(async () => {
-    if (!node.connected || node.sessionId !== payload.sessionId) {
-      console.warn(`[NODE RESUME SKIPPED] ${node.id}: connection changed after ready packet.`);
-      return;
-    }
+  const generation = (nodeResumeGenerations.get(node.id) || 0) + 1;
+  nodeResumeGenerations.set(node.id, generation);
+  pendingNodeSessions.set(node.id, {
+    sessionId: payload.sessionId,
+    generation
+  });
 
-    const sessionIdToSave = payload.sessionId;
+  console.log(`[NODE READY RECEIVED] ${node.id} | waiting for connect readiness`);
+});
 
-    try {
-      await node.updateSession(true, 360);
+async function enableNodeSessionResume(node) {
+  if (nodeResumeTasks.has(node.id)) return nodeResumeTasks.get(node.id);
 
-      if (!node.connected || node.sessionId !== sessionIdToSave) {
-        console.warn(`[NODE RESUME NOT SAVED] ${node.id}: session changed during update.`);
-        return;
+  const task = (async () => {
+    while (pendingNodeSessions.has(node.id)) {
+      const pending = pendingNodeSessions.get(node.id);
+      pendingNodeSessions.delete(node.id);
+
+      if (!node.connected || node.sessionId !== pending.sessionId) {
+        console.warn(`[NODE RESUME SKIPPED] ${node.id}: ready session is not the active connected session.`);
+        continue;
       }
 
-      await saveNodeSession(node.id, sessionIdToSave);
-      console.log(`[NODE RESUME ENABLED] ${node.id} | session=${sessionIdToSave}`);
-    } catch (error) {
-      console.error(`[NODE RESUME ENABLE ERROR] ${node.id}: ${error.message}`);
+      try {
+        await node.updateSession(true, 360);
+
+        if (
+          !node.connected ||
+          node.sessionId !== pending.sessionId ||
+          nodeResumeGenerations.get(node.id) !== pending.generation
+        ) {
+          console.warn(`[NODE RESUME NOT SAVED] ${node.id}: connection changed during update.`);
+          continue;
+        }
+
+        await saveNodeSession(node.id, pending.sessionId);
+        console.log(`[NODE RESUME ENABLED] ${node.id} | session=${pending.sessionId}`);
+      } catch (error) {
+        console.error(`[NODE RESUME ENABLE ERROR] ${node.id}: ${error.message}`);
+      }
+    }
+  })().finally(() => {
+    nodeResumeTasks.delete(node.id);
+    // A ready packet may have arrived between the final loop check and cleanup.
+    if (pendingNodeSessions.has(node.id) && node.connected) {
+      void enableNodeSessionResume(node);
     }
   });
-});
+
+  nodeResumeTasks.set(node.id, task);
+  return task;
+}
 
 nodeManager.on("connect", node => {
   console.log(`[NODE ONLINE] ${node.id}`);
+  void enableNodeSessionResume(node);
 });
+
 nodeManager.on("disconnect", (node, reason) => {
   console.error(`[NODE OFFLINE] ${node.id}`, reason);
   const affectedPlayers = [...client.lavalink.players.values()]
