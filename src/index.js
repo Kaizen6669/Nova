@@ -9,6 +9,7 @@ import {
 
 import { LavalinkManager } from "lavalink-client";
 import { config } from "./config.js";
+import { handleCommand } from "./commands.js";
 
 const client = new Client({
   intents: [
@@ -57,96 +58,82 @@ client.lavalink = new LavalinkManager({
   }
 });
 
-// Lavalink node connection
-client.lavalink.on("create", node => {
-  console.log(`[LAVALINK] ${node.id} connected`);
+// NODE MANAGER EVENTS
+const nodeManager = client.lavalink.nodeManager;
+
+nodeManager.on("create", node => {
+  console.log(`[NODE] ${node.id} created`);
 });
 
-client.lavalink.on("error", (node, error) => {
-  console.error(`[LAVALINK] ${node.id} error:`, error);
+nodeManager.on("connect", node => {
+  console.log(`[NODE ONLINE] ${node.id}`);
 });
 
-client.lavalink.on("debug", (event, data) => {
-  if (process.env.LOG_LEVEL === "debug") {
-    console.log(`[LAVALINK DEBUG] ${event}`, data);
-  }
+nodeManager.on("disconnect", (node, reason) => {
+  console.error(`[NODE OFFLINE] ${node.id}`, reason);
 });
 
-// Music events
+nodeManager.on("reconnecting", node => {
+  console.warn(`[NODE RECONNECTING] ${node.id}`);
+});
+
+nodeManager.on("error", (node, error, payload) => {
+  console.error(`[NODE ERROR] ${node.id}`, error);
+  if (payload) console.error(payload);
+});
+
+nodeManager.on("resumed", (node, payload) => {
+  console.log(`[NODE RESUMED] ${node.id}`, payload);
+});
+
+// MUSIC EVENTS
 client.lavalink.on("trackStart", (player, track) => {
-  console.log(
-    `[MUSIC] Playing: ${track.info.title} | Guild: ${player.guildId}`
-  );
+  console.log(`[MUSIC] Playing: ${track.info.title}`);
 });
 
 client.lavalink.on("trackError", (player, track, payload) => {
-  console.error(
-    `[MUSIC] Track error: ${track?.info?.title}`,
-    payload
-  );
+  console.error(`[MUSIC ERROR] ${track?.info?.title}`, payload);
 });
 
 client.lavalink.on("trackStuck", (player, track, payload) => {
-  console.error(
-    `[MUSIC] Track stuck: ${track?.info?.title}`,
-    payload
-  );
+  console.error(`[MUSIC STUCK] ${track?.info?.title}`, payload);
 });
 
 client.lavalink.on("queueEnd", player => {
   console.log(`[MUSIC] Queue ended: ${player.guildId}`);
 });
 
-// Discord voice updates -> Lavalink
+// REQUIRED DISCORD VOICE DATA
 client.on("raw", data => {
   client.lavalink.sendRawData(data);
 });
 
-// Discord ready
+// DISCORD READY
 client.once(Events.ClientReady, async readyClient => {
-  console.log("--------------------------------");
+  console.log("================================");
   console.log("          NOVA MUSIC");
-  console.log("--------------------------------");
+  console.log("================================");
 
-  console.log(`[BOT] Logged in as ${readyClient.user.tag}`);
+  console.log(`[BOT] Logged in: ${readyClient.user.tag}`);
   console.log(`[BOT] Guilds: ${readyClient.guilds.cache.size}`);
 
   readyClient.user.setPresence({
-    activities: [
-      {
-        name: "Premium Music Experience",
-        type: ActivityType.Listening
-      }
-    ],
+    activities: [{
+      name: "Premium Music Experience",
+      type: ActivityType.Listening
+    }],
     status: "online"
   });
 
-  client.lavalink.init(readyClient.user);
+  try {
+    await client.lavalink.init({ ...readyClient.user });
+    console.log("[NOVA] Lavalink manager initialized.");
+  } catch (error) {
+    console.error("[LAVALINK INIT ERROR]", error);
+  }
 });
 
-// Discord errors
-client.on(Events.Error, error => {
-  console.error("[DISCORD ERROR]", error);
-});
-
-process.on("unhandledRejection", error => {
-  console.error("[UNHANDLED REJECTION]", error);
-});
-
-process.on("uncaughtException", error => {
-  console.error("[UNCAUGHT EXCEPTION]", error);
-});
-
-// Login
-console.log("[NOVA] Starting bot...");
-
-client.login(config.discord.token).catch(error => {
-  console.error("[NOVA] Login failed:", error);
-  process.exit(1);
-});
-
-import { handleCommand } from "./commands.js";
-
+// INTERACTIONS
 client.on(Events.InteractionCreate, async interaction => {
   try {
     await handleCommand(interaction, client);
@@ -164,4 +151,25 @@ client.on(Events.InteractionCreate, async interaction => {
       await interaction.reply(response).catch(() => {});
     }
   }
+});
+
+// ERROR HANDLING
+client.on(Events.Error, error => {
+  console.error("[DISCORD ERROR]", error);
+});
+
+process.on("unhandledRejection", error => {
+  console.error("[UNHANDLED REJECTION]", error);
+});
+
+process.on("uncaughtException", error => {
+  console.error("[UNCAUGHT EXCEPTION]", error);
+});
+
+// START
+console.log("[NOVA] Starting bot...");
+
+client.login(config.discord.token).catch(error => {
+  console.error("[NOVA LOGIN ERROR]", error);
+  process.exit(1);
 });
