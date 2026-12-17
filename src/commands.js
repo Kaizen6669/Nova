@@ -9,6 +9,10 @@ export const commands = [
     .setDescription("Check NOVA bot latency"),
 
   new SlashCommandBuilder()
+    .setName("nodes")
+    .setDescription("View Lavalink node health and live statistics"),
+
+  new SlashCommandBuilder()
     .setName("play")
     .setDescription("Play a song or add it to the queue")
     .addStringOption(option =>
@@ -52,6 +56,69 @@ export async function handleCommand(interaction, client) {
       content: `Pong! ${client.ws.ping}ms`,
       ephemeral: true
     });
+  }
+
+  if (name === "nodes") {
+    await interaction.deferReply({ ephemeral: true });
+
+    const nodes = [...client.lavalink.nodeManager.nodes.values()];
+    const players = [...client.lavalink.players.values()];
+
+    if (!nodes.length) {
+      return interaction.editReply("No Lavalink nodes are registered.");
+    }
+
+    const embed = new EmbedBuilder()
+      .setColor(0x5865F2)
+      .setTitle("NOVA | Lavalink Infrastructure")
+      .setDescription("Live connection state and the latest statistics reported by each node.")
+      .setTimestamp();
+
+    for (const node of nodes) {
+      const stats = node.stats;
+      const assignedPlayers = players.filter(
+        player => player.node?.id === node.id
+      ).length;
+
+      const status = node.connected ? "🟢 Connected" : "🔴 Disconnected";
+      const ping = Number.isFinite(node.heartBeatPing)
+        ? `${Math.round(node.heartBeatPing)} ms`
+        : "Unavailable";
+
+      const memoryUsed = stats?.memory?.used;
+      const memoryAllocated = stats?.memory?.allocated;
+      const memory = Number.isFinite(memoryUsed) && Number.isFinite(memoryAllocated)
+        ? `${formatBytes(memoryUsed)} / ${formatBytes(memoryAllocated)}`
+        : "Awaiting stats";
+
+      const cpuLoad = stats?.cpu?.lavalinkLoad;
+      const cpu = Number.isFinite(cpuLoad)
+        ? `${(cpuLoad * 100).toFixed(1)}%`
+        : "Awaiting stats";
+
+      const uptime = Number.isFinite(stats?.uptime)
+        ? formatDuration(stats.uptime)
+        : "Awaiting stats";
+
+      embed.addFields({
+        name: `${node.id} — ${status}`,
+        value: [
+          `**Heartbeat:** ${ping}`,
+          `**Players:** ${stats?.players ?? "—"} total / ${stats?.playingPlayers ?? "—"} playing`,
+          `**Bot assignments:** ${assignedPlayers}`,
+          `**Lavalink CPU:** ${cpu}`,
+          `**Memory:** ${memory}`,
+          `**Uptime:** ${uptime}`
+        ].join("\n"),
+        inline: false
+      });
+    }
+
+    embed.setFooter({
+      text: `NOVA • ${nodes.filter(node => node.connected).length}/${nodes.length} nodes connected`
+    });
+
+    return interaction.editReply({ embeds: [embed] });
   }
 
   if (name === "play") {
@@ -249,4 +316,10 @@ function formatDuration(ms = 0) {
   const seconds = total % 60;
 
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+function formatBytes(bytes = 0) {
+  if (!Number.isFinite(bytes) || bytes < 0) return "—";
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / 1024 ** 2).toFixed(0)} MB`;
 }
