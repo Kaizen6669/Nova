@@ -96,7 +96,7 @@ nodeManager.on("create", node => {
 
 nodeManager.on("connect", node => {
   console.log(`[NODE ONLINE] ${node.id}`);
-  node.updateSession(true, 360e3).then(() => saveNodeSession(node.id, node.sessionId)).catch(error => {
+  node.updateSession(true, 360).then(() => saveNodeSession(node.id, node.sessionId)).catch(error => {
     console.error(`[NODE RESUME ENABLE ERROR] ${node.id}`, error);
   });
 });
