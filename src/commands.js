@@ -156,9 +156,9 @@ export async function handleCommand(interaction, client) {
       .setColor(0x5865F2)
       .setTitle("NOVA | System Statistics")
       .addFields(
-        { name: "Discord", value: `**Ping:** ${client.ws.ping} ms\\n**Servers:** ${client.guilds.cache.size}`, inline: true },
-        { name: "Music", value: `**Players:** ${players.length}\\n**Playing:** ${active}\\n**Paused:** ${paused}\\n**Queued:** ${queued}`, inline: true },
-        { name: "Process", value: `**Uptime:** ${formatDuration(process.uptime() * 1000)}\\n**RAM:** ${formatBytes(memory.rss)}\\n**Heap:** ${formatBytes(memory.heapUsed)}`, inline: false }
+        { name: "Discord", value: `**Ping:** ${client.ws.ping} ms\n**Servers:** ${client.guilds.cache.size}`, inline: true },
+        { name: "Music", value: `**Players:** ${players.length}\n**Playing:** ${active}\n**Paused:** ${paused}\n**Queued:** ${queued}`, inline: true },
+        { name: "Process", value: `**Uptime:** ${formatDuration(process.uptime() * 1000)}\n**RAM:** ${formatBytes(memory.rss)}\n**Heap:** ${formatBytes(memory.heapUsed)}`, inline: false }
       )
       .setTimestamp();
     return interaction.reply({ embeds: [embed], ephemeral: true });
@@ -354,12 +354,12 @@ export async function handleCommand(interaction, client) {
   }
 
   if (name === "pause") {
-    await player.pause(true);
+    await player.pause();
     return interaction.reply("Playback paused.");
   }
 
   if (name === "resume") {
-    await player.pause(false);
+    await player.resume();
     return interaction.reply("Playback resumed.");
   }
 
