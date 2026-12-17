@@ -1,5 +1,6 @@
 import "dotenv/config";
 import fs from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 
 const dataDir = process.env.NOVA_DATA_DIR || "./data";
@@ -12,10 +13,11 @@ async function readState() {
     const parsed = JSON.parse(raw);
     return {
       queues: parsed.queues && typeof parsed.queues === "object" ? parsed.queues : {},
-      players: parsed.players && typeof parsed.players === "object" ? parsed.players : {}
+      players: parsed.players && typeof parsed.players === "object" ? parsed.players : {},
+      nodeSessions: parsed.nodeSessions && typeof parsed.nodeSessions === "object" ? parsed.nodeSessions : {}
     };
   } catch (error) {
-    if (error.code === "ENOENT") return { queues: {}, players: {} };
+    if (error.code === "ENOENT") return { queues: {}, players: {}, nodeSessions: {} };
     console.error("[PERSISTENCE] Could not read state file:", error);
     return { queues: {}, players: {} };
   }
@@ -89,4 +91,18 @@ export async function deleteGuildState(guildId) {
     delete state.players[guildId];
     delete state.queues[guildId];
   });
+}
+
+export function getSavedNodeSessionSync(nodeId) {
+  try {
+    const parsed = JSON.parse(readFileSync(dataFile, "utf8"));
+    return parsed.nodeSessions?.[nodeId] || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function saveNodeSession(nodeId, sessionId) {
+  if (!nodeId || !sessionId) return;
+  await mutateState(state => { state.nodeSessions[nodeId] = sessionId; });
 }
