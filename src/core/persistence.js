@@ -38,26 +38,32 @@ async function mutateState(mutator) {
   return operation;
 }
 
-export const queueStore = {
+class PersistentQueueStore {
   async get(guildId) {
     const state = await readState();
     return state.queues[guildId];
-  },
+  }
+
   async set(guildId, value) {
     await mutateState(state => { state.queues[guildId] = value; });
     return true;
-  },
+  }
+
   async delete(guildId) {
     await mutateState(state => { delete state.queues[guildId]; });
     return true;
-  },
+  }
+
   stringify(value) {
     return value;
-  },
+  }
+
   parse(value) {
     return typeof value === "string" ? JSON.parse(value) : value;
   }
-};
+}
+
+export const queueStore = new PersistentQueueStore();
 
 export async function savePlayerMeta(player) {
   if (!player?.guildId || !player.voiceChannelId) return;
