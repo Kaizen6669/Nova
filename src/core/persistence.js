@@ -19,7 +19,7 @@ async function readState() {
   } catch (error) {
     if (error.code === "ENOENT") return { queues: {}, players: {}, nodeSessions: {} };
     console.error("[PERSISTENCE] Could not read state file:", error);
-    return { queues: {}, players: {} };
+    return { queues: {}, players: {}, nodeSessions: {} };
   }
 }
 
@@ -67,6 +67,7 @@ export async function savePlayerMeta(player) {
     textChannelId: player.textChannelId,
     nodeId: player.node?.id,
     volume: player.volume,
+    repeatMode: player.repeatMode,
     selfDeaf: player.options?.selfDeaf ?? true,
     selfMute: player.options?.selfMute ?? false,
     applyVolumeAsFilter: player.options?.applyVolumeAsFilter ?? false,
