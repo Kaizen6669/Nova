@@ -10,7 +10,7 @@ import {
 import { LavalinkManager } from "lavalink-client";
 import { config } from "./config.js";
 import { handleCommand } from "./commands.js";
-import { queueStore, savePlayerMeta, getPlayerMeta, deleteGuildState, saveNodeSession } from "./core/persistence.js";
+import { queueStore, savePlayerMeta, getPlayerMeta, deleteGuildState, deletePlayerMeta, saveNodeSession } from "./core/persistence.js";
 
 const client = new Client({
   intents: [
@@ -136,7 +136,7 @@ nodeManager.on("resumed", async (node, payload, fetchedPlayers) => {
     try {
       const saved = await getPlayerMeta(data.guildId);
       if (!saved || !data.state?.connected) {
-        await deleteGuildState(data.guildId);
+        await deletePlayerMeta(data.guildId);
         console.warn(`[NODE RESUME] Skipped disconnected or unsaved player: ${data.guildId}`);
         continue;
       }
