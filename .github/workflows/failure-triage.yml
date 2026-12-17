@@ -1,0 +1,67 @@
+name: NOVA Failure Triage
+
+on:
+  workflow_run:
+    workflows:
+      - NOVA CI
+      - NOVA Security
+    types:
+      - completed
+
+permissions:
+  actions: read
+  issues: write
+
+jobs:
+  report-failure:
+    name: Create a failure report
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open a diagnostic issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const run = context.payload.workflow_run;
+            const title = `[CI failure] ${run.name} #${run.run_number} on ${run.head_branch}`;
+            const body = [
+              '## Automated failure report',
+              '',
+              'A required NOVA workflow completed unsuccessfully.',
+              '',
+              `- **Workflow:** ${run.name}`,
+              `- **Run:** [#${run.run_number}](${run.html_url})`,
+              `- **Branch:** ${run.head_branch}`,
+              `- **Commit:** \`${run.head_sha}\``,
+              `- **Event:** ${run.event}`,
+              '',
+              '## Next steps',
+              '',
+              '1. Open the workflow run and inspect the failed job and step logs.',
+              '2. Reproduce the failure on a feature branch.',
+              '3. Commit a targeted fix and open a pull request.',
+              '4. Wait for NOVA CI, CodeQL, and Dependency Review before merging.',
+              '',
+              '> This report is diagnostic only. It does not modify source code, secrets, or the protected main branch.'
+            ].join('\n');
+
+            const existing = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              per_page: 100
+            });
+
+            if (existing.data.some(issue => issue.title === title)) {
+              core.info(`An open report already exists: ${title}`);
+              return;
+            }
+
+            const issue = await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title,
+              body
+            });
+
+            core.info(`Created diagnostic issue #${issue.data.number}`);
