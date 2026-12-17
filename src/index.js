@@ -193,7 +193,7 @@ client.lavalink.on("playerCreate", player => {
 });
 
 client.lavalink.on("playerMove", (player, oldChannelId, newChannelId) => {
-  savePlayerMeta(player).catch(error => console.error("[PLAYER SAVE ERROR]", error));
+  schedulePlayerSave(player);
   console.log(
     `[PLAYER VOICE MOVE] guild=${player.guildId} ${oldChannelId} -> ${newChannelId}`
   );
