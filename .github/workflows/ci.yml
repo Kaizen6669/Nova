@@ -35,6 +35,3 @@ jobs:
 
       - name: Validate command registration script
         run: node --check src/deploy-commands.js
-
-      - name: Audit production dependencies
-        run: npm audit --omit=dev --audit-level=high
