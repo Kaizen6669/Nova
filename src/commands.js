@@ -13,6 +13,21 @@ export const commands = [
     .setDescription("View Lavalink node health and live statistics"),
 
   new SlashCommandBuilder()
+    .setName("stats")
+    .setDescription("View NOVA bot and music system statistics"),
+
+  new SlashCommandBuilder()
+    .setName("volume")
+    .setDescription("Set the playback volume")
+    .addIntegerOption(option =>
+      option.setName("level")
+        .setDescription("Volume from 1 to 100")
+        .setMinValue(1)
+        .setMaxValue(100)
+        .setRequired(true)
+    ),
+
+  new SlashCommandBuilder()
     .setName("play")
     .setDescription("Play a song or add it to the queue")
     .addStringOption(option =>
@@ -56,6 +71,27 @@ export async function handleCommand(interaction, client) {
       content: `Pong! ${client.ws.ping}ms`,
       ephemeral: true
     });
+  }
+
+  if (name === "stats") {
+    const players = [...client.lavalink.players.values()];
+    const active = players.filter(player => player.playing).length;
+    const paused = players.filter(player => player.paused).length;
+    const queued = players.reduce(
+      (total, player) => total + (player.queue?.tracks?.length || 0),
+      0
+    );
+    const memory = process.memoryUsage();
+    const embed = new EmbedBuilder()
+      .setColor(0x5865F2)
+      .setTitle("NOVA | System Statistics")
+      .addFields(
+        { name: "Discord", value: `**Ping:** ${client.ws.ping} ms\\n**Servers:** ${client.guilds.cache.size}`, inline: true },
+        { name: "Music", value: `**Players:** ${players.length}\\n**Playing:** ${active}\\n**Paused:** ${paused}\\n**Queued:** ${queued}`, inline: true },
+        { name: "Process", value: `**Uptime:** ${formatDuration(process.uptime() * 1000)}\\n**RAM:** ${formatBytes(memory.rss)}\\n**Heap:** ${formatBytes(memory.heapUsed)}`, inline: false }
+      )
+      .setTimestamp();
+    return interaction.reply({ embeds: [embed], ephemeral: true });
   }
 
   if (name === "nodes") {
@@ -211,6 +247,20 @@ export async function handleCommand(interaction, client) {
         "Playback failed. Check Lavalink connectivity and logs."
       );
     }
+  }
+
+  if (name === "volume") {
+    const player = client.lavalink.getPlayer(interaction.guildId);
+    if (!player) {
+      return interaction.reply({ content: "There is no active music player.", ephemeral: true });
+    }
+    const voice = interaction.member.voice?.channel;
+    if (!voice || voice.id !== player.voiceChannelId) {
+      return interaction.reply({ content: "Join my voice channel to change the volume.", ephemeral: true });
+    }
+    const level = interaction.options.getInteger("level", true);
+    await player.setVolume(level);
+    return interaction.reply({ content: `Playback volume set to **${level}%**.` });
   }
 
   const player = client.lavalink.getPlayer(interaction.guildId);
