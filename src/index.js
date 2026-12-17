@@ -98,92 +98,72 @@ nodeManager.on("create", node => {
   console.log(`[NODE CREATED] ${node.id}`);
 });
 
+// Lavalink-client emits "ready" before "connect". Capture the session ID
+// from the raw packet, then enable resumption from "connect", when the node
+// has completed its REST info request and is ready for updateSession().
+const pendingNodeSessions = new Map();
+const nodeResumeTasks = new Map();
 const nodeResumeGenerations = new Map();
 
-function waitForCurrentReadyPacket(node, isCurrentConnection, timeoutMs = 15000) {
-  return new Promise((resolve, reject) => {
-    let settled = false;
+nodeManager.on("raw", (node, payload) => {
+  if (payload?.op !== "ready" || typeof payload.sessionId !== "string") return;
 
-    const cleanup = () => {
-      clearTimeout(timer);
-      nodeManager.off("raw", onRaw);
-      nodeManager.off("disconnect", onDisconnect);
-    };
+  const generation = (nodeResumeGenerations.get(node.id) || 0) + 1;
+  nodeResumeGenerations.set(node.id, generation);
+  pendingNodeSessions.set(node.id, {
+    sessionId: payload.sessionId,
+    generation
+  });
 
-    const finish = (error, sessionId) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      if (error) reject(error);
-      else resolve(sessionId);
-    };
+  console.log(`[NODE READY RECEIVED] ${node.id} | waiting for connect readiness`);
+});
 
-    const onRaw = (eventNode, payload) => {
-      if (eventNode !== node) return;
-      if (!isCurrentConnection()) {
-        finish(new Error("A newer connection superseded this session-resume attempt."));
-        return;
+async function enableNodeSessionResume(node) {
+  if (nodeResumeTasks.has(node.id)) return nodeResumeTasks.get(node.id);
+
+  const task = (async () => {
+    while (pendingNodeSessions.has(node.id)) {
+      const pending = pendingNodeSessions.get(node.id);
+      pendingNodeSessions.delete(node.id);
+
+      if (!node.connected || node.sessionId !== pending.sessionId) {
+        console.warn(`[NODE RESUME SKIPPED] ${node.id}: ready session is not the active connected session.`);
+        continue;
       }
-      if (payload?.op !== "ready" || typeof payload.sessionId !== "string") return;
-      finish(null, payload.sessionId);
-    };
 
-    const onDisconnect = disconnectedNode => {
-      if (disconnectedNode === node) {
-        finish(new Error("Node disconnected before its ready packet arrived."));
+      try {
+        await node.updateSession(true, 360);
+
+        if (
+          !node.connected ||
+          node.sessionId !== pending.sessionId ||
+          nodeResumeGenerations.get(node.id) !== pending.generation
+        ) {
+          console.warn(`[NODE RESUME NOT SAVED] ${node.id}: connection changed during update.`);
+          continue;
+        }
+
+        await saveNodeSession(node.id, pending.sessionId);
+        console.log(`[NODE RESUME ENABLED] ${node.id} | session=${pending.sessionId}`);
+      } catch (error) {
+        console.error(`[NODE RESUME ENABLE ERROR] ${node.id}: ${error.message}`);
       }
-    };
-
-    const timer = setTimeout(() => {
-      finish(new Error(`Timed out waiting ${timeoutMs}ms for the current connection's ready packet.`));
-    }, timeoutMs);
-
-    nodeManager.on("raw", onRaw);
-    nodeManager.on("disconnect", onDisconnect);
-
-    if (!node.connected) {
-      finish(new Error("Node disconnected before ready-packet wait began."));
-    } else if (!isCurrentConnection()) {
-      finish(new Error("A newer connection superseded this session-resume attempt."));
+    }
+  })().finally(() => {
+    nodeResumeTasks.delete(node.id);
+    // A ready packet may have arrived between the final loop check and cleanup.
+    if (pendingNodeSessions.has(node.id) && node.connected) {
+      void enableNodeSessionResume(node);
     }
   });
-}
 
-async function enableNodeSessionResume(node, generation) {
-  const isCurrentConnection = () => nodeResumeGenerations.get(node.id) === generation;
-
-  try {
-    // Each connect event gets its own generation. A reconnect supersedes the
-    // old waiter instead of being blocked by a task from the previous socket.
-    const readySessionId = await waitForCurrentReadyPacket(node, isCurrentConnection);
-
-    if (!isCurrentConnection() || !node.connected || node.sessionId !== readySessionId) {
-      throw new Error("Node connection changed while processing its ready packet.");
-    }
-
-    await node.updateSession(true, 360);
-
-    if (!isCurrentConnection() || !node.connected || node.sessionId !== readySessionId) {
-      throw new Error("Node connection changed while enabling session resumption.");
-    }
-
-    // Persist the exact session ID used for the PATCH request.
-    await saveNodeSession(node.id, readySessionId);
-    console.log(`[NODE RESUME ENABLED] ${node.id} | session=${readySessionId}`);
-  } catch (error) {
-    if (isCurrentConnection()) {
-      console.error(`[NODE RESUME ENABLE ERROR] ${node.id}: ${error.message}`);
-    } else {
-      console.log(`[NODE RESUME SUPERSEDED] ${node.id}: ${error.message}`);
-    }
-  }
+  nodeResumeTasks.set(node.id, task);
+  return task;
 }
 
 nodeManager.on("connect", node => {
-  const generation = (nodeResumeGenerations.get(node.id) || 0) + 1;
-  nodeResumeGenerations.set(node.id, generation);
   console.log(`[NODE ONLINE] ${node.id}`);
-  void enableNodeSessionResume(node, generation);
+  void enableNodeSessionResume(node);
 });
 
 nodeManager.on("disconnect", (node, reason) => {
