@@ -10,7 +10,7 @@ import {
 import { LavalinkManager } from "lavalink-client";
 import { config } from "./config.js";
 import { handleCommand } from "./commands.js";
-import { queueStore, savePlayerMeta, getPlayerMeta, deleteGuildState } from "./core/persistence.js";
+import { queueStore, savePlayerMeta, getPlayerMeta, deleteGuildState, saveNodeSession } from "./core/persistence.js";
 
 const client = new Client({
   intents: [
@@ -83,7 +83,7 @@ nodeManager.on("create", node => {
 
 nodeManager.on("connect", node => {
   console.log(`[NODE ONLINE] ${node.id}`);
-  node.updateSession(true, 360e3).catch(error => {
+  node.updateSession(true, 360e3).then(() => saveNodeSession(node.id, node.sessionId)).catch(error => {
     console.error(`[NODE RESUME ENABLE ERROR] ${node.id}`, error);
   });
 });
@@ -200,7 +200,7 @@ client.lavalink.on("playerDestroy", (player, reason) => {
 });
 
 // MUSIC EVENTS
-client.lavalink.on("playerUpdate", player => {
+client.lavalink.on("playerUpdate", (_oldPlayer, player) => {
   savePlayerMeta(player).catch(error => console.error("[PLAYER SAVE ERROR]", error));
 });
 
