@@ -5,12 +5,17 @@ on:
     branches:
       - main
       - feature/**
+      - fix/**
   pull_request:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   validate:
+    name: Build and syntax validation
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -30,3 +35,6 @@ jobs:
 
       - name: Validate command registration script
         run: node --check src/deploy-commands.js
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
